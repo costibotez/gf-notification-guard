@@ -1,13 +1,13 @@
 <?php
 /**
  * Plugin Name:       Gravity Forms Notification Guard
- * Plugin URI:        https://nomad-developer.co.uk/plugins/gravity-forms-notification-guard
+ * Plugin URI:        https://www.nomad-developer.co.uk/plugins/gravity-forms-notification-guard
  * Description:       Watches every Gravity Forms entry, verifies the notifications that should have fired actually did, retries failures automatically, and alerts you through an independent channel the moment a lead exists but no email went out.
  * Version:           1.0.0
  * Requires at least: 6.4
  * Requires PHP:      8.0
  * Author:            Nomad Developer
- * Author URI:        https://nomad-developer.co.uk
+ * Author URI:        https://www.nomad-developer.co.uk/
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Text Domain:       gf-notification-guard

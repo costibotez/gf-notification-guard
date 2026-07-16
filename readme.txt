@@ -1,5 +1,8 @@
 === Gravity Forms Notification Guard ===
 Contributors: nomaddeveloper
+Author: Nomad Developer
+Author URI: https://www.nomad-developer.co.uk/
+Plugin URI: https://www.nomad-developer.co.uk/plugins/gravity-forms-notification-guard
 Tags: gravity forms, notifications, email, leads, monitoring
 Requires at least: 6.4
 Tested up to: 6.5
