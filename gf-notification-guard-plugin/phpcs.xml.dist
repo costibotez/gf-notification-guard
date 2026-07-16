@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<ruleset name="GF Notification Guard">
+	<description>Coding standard for Gravity Forms Notification Guard.</description>
+
+	<file>.</file>
+
+	<exclude-pattern>/vendor/*</exclude-pattern>
+	<exclude-pattern>/node_modules/*</exclude-pattern>
+
+	<arg name="extensions" value="php"/>
+	<arg name="colors"/>
+	<arg value="ps"/>
+
+	<!-- WordPress-Extra: core, docs and best-practice rules (no theme rules). -->
+	<rule ref="WordPress-Extra"/>
+
+	<config name="minimum_wp_version" value="6.4"/>
+	<config name="testVersion" value="8.0-"/>
+
+	<rule ref="WordPress.WP.I18n">
+		<properties>
+			<property name="text_domain" type="array">
+				<element value="gf-notification-guard"/>
+			</property>
+		</properties>
+	</rule>
+
+	<rule ref="WordPress.NamingConventions.PrefixAllGlobals">
+		<properties>
+			<property name="prefixes" type="array">
+				<element value="gfng"/>
+				<element value="GFNG"/>
+			</property>
+		</properties>
+	</rule>
+</ruleset>
