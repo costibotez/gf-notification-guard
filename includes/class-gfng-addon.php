@@ -356,16 +356,37 @@ class GFNG_Addon extends GFAddOn {
 	 * ------------------------------------------------------------------- */
 
 	/**
+	 * Resolve the capability to gate our admin pages on.
+	 *
+	 * Gravity Forms grants its granular capabilities (e.g.
+	 * `gravityforms_edit_forms`) through a `user_has_cap` filter, but does not
+	 * add them to the administrator role. An administrator therefore fails a
+	 * literal `current_user_can( 'gravityforms_edit_forms' )` check and instead
+	 * holds `gform_full_access`. Mirror how core Gravity Forms builds its own
+	 * menu: use the first granular cap the user actually has, falling back to
+	 * `gform_full_access` so administrators aren't locked out.
+	 *
+	 * @return string
+	 */
+	private function menu_capability() {
+		$cap = GFCommon::current_user_can_which( array( 'gravityforms_edit_forms' ) );
+
+		return $cap ? $cap : 'gform_full_access';
+	}
+
+	/**
 	 * Add the "Notification Guard" submenu under the Forms top-level menu.
 	 *
 	 * @return void
 	 */
 	public function register_menu() {
+		$capability = $this->menu_capability();
+
 		add_submenu_page(
 			'gf_edit_forms',
 			esc_html__( 'Notification Guard', 'gf-notification-guard' ),
 			esc_html__( 'Notification Guard', 'gf-notification-guard' ),
-			'gravityforms_edit_forms',
+			$capability,
 			'gfng_dashboard',
 			array( $this, 'render_admin_page' )
 		);
@@ -375,7 +396,7 @@ class GFNG_Addon extends GFAddOn {
 			'',
 			esc_html__( 'Notification Ledger', 'gf-notification-guard' ),
 			esc_html__( 'Notification Ledger', 'gf-notification-guard' ),
-			'gravityforms_edit_forms',
+			$capability,
 			'gfng_ledger',
 			array( $this, 'render_admin_page' )
 		);
@@ -387,7 +408,7 @@ class GFNG_Addon extends GFAddOn {
 	 * @return void
 	 */
 	public function render_admin_page() {
-		if ( ! current_user_can( 'gravityforms_edit_forms' ) ) {
+		if ( ! GFCommon::current_user_can_any( 'gravityforms_edit_forms' ) ) {
 			wp_die( esc_html__( 'You do not have permission to view this page.', 'gf-notification-guard' ) );
 		}
 
@@ -545,7 +566,7 @@ class GFNG_Addon extends GFAddOn {
 
 		$row_id = absint( wp_unslash( $_GET['row'] ) );
 
-		if ( ! current_user_can( 'gravityforms_edit_forms' ) ) {
+		if ( ! GFCommon::current_user_can_any( 'gravityforms_edit_forms' ) ) {
 			wp_die( esc_html__( 'You do not have permission to resend notifications.', 'gf-notification-guard' ) );
 		}
 
