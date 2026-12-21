@@ -91,7 +91,7 @@ class GFNG_Retry {
 	 */
 	public static function run_retry( $row_id ) {
 		$row = GFNG_Ledger::get( $row_id );
-		if ( ! $row ) {
+		if ( ! $row || GFNG_Ledger::STATUS_RETRYING !== $row['status'] || (int) $row['attempts'] >= self::MAX_ATTEMPTS ) {
 			return;
 		}
 
@@ -192,10 +192,8 @@ class GFNG_Retry {
 			return new WP_Error( 'gfng_no_notification', __( 'The original notification no longer exists on this form.', 'gf-notification-guard' ) );
 		}
 
-		// Send outside our own capture path to avoid recursive ledger writes.
-		GFCommon::send_notification( $notification, $form, $entry );
-
-		return true;
+		// Capture the real delivery result without recursively recording new rows.
+		return GFNG_Capture::resend_notification( $notification, $form, $entry );
 	}
 
 	/**
