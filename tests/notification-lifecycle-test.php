@@ -10,7 +10,7 @@ $events = array();
 function __( $message, $domain ) { return $message; }
 function rgar( $array, $key ) { return $array[ $key ] ?? null; }
 function sanitize_text_field( $value ) { return trim( $value ); }
-function gfng() { return null; }
+function gfng() { return $GLOBALS['test_addon'] ?? null; }
 function add_action( $hook, $callback, $priority, $accepted_args ) { global $hooks; $hooks[ $hook ] = array( 'action', $accepted_args ); }
 function add_filter( $hook, $callback, $priority, $accepted_args ) { global $hooks; $hooks[ $hook ] = array( 'filter', $accepted_args ); }
 function set_transient( $key, $value, $expiry ) { global $transients; $transients[ $key ] = $value; }
@@ -40,6 +40,7 @@ class GFAPI {
 }
 class GFCommon {
     public static $send_result = true;
+    public static function evaluate_conditional_logic( $logic, $form, $entry ) { return (bool) $logic['matches']; }
     public static function send_notification( $notification, $form, $entry ) {
         if ( null === self::$send_result ) { return; }
         simulate_send( $notification, $entry, self::$send_result );
@@ -107,5 +108,64 @@ check( is_wp_error( GFNG_Capture::resend_notification( $notification, $form, $en
 GFCommon::$send_result = null;
 check( is_wp_error( GFNG_Capture::resend_notification( $notification, $form, $entry ) ), 'missing resend result is not success' );
 check( count( GFNG_Ledger::$rows ) === 3 && count( $events ) === 2, 'resends do not duplicate ledger rows or start new retry chains' );
+
+
+check( $hooks['gform_is_asynchronous_notifications_enabled'] === array( 'filter', 6 ), 'async decision filter' );
+check( $hooks['gform_post_process_async_notifications'] === array( 'action', 5 ), 'async completion hook' );
+
+// Explicit suppression is an intentional skip, not a missing/failed attempt.
+$entry['id'] = 105;
+GFNG_Capture::snapshot_expected( $entry, $form );
+$before = count( GFNG_Ledger::$rows );
+$abort = array( 'to' => $notification['to'], 'abort_email' => true );
+check( GFNG_Capture::mark_attempted( $abort, 'html', $notification, $entry ) === $abort, 'does not alter the email filter' );
+GFNG_Capture::reconcile( 105, 1 );
+check( count( GFNG_Ledger::$rows ) === $before + 1 && end( GFNG_Ledger::$rows )['status'] === 'skipped', 'explicitly aborted send is skipped' );
+check( count( $events ) === 2, 'suppression does not trigger retries' );
+
+// Queued notifications are not retried just because background processing is slow.
+$entry['id'] = 106;
+GFNG_Capture::snapshot_expected( $entry, $form );
+check( GFNG_Capture::observe_async( true, 'form_submission', array( 'n1' ), $form, $entry, array() ) === true, 'does not override async settings' );
+$before = count( GFNG_Ledger::$rows );
+GFNG_Capture::reconcile( 106, 1 );
+check( count( GFNG_Ledger::$rows ) === $before, 'queued notification is not a false failure' );
+simulate_send( $notification, $entry, true );
+GFNG_Capture::after_async( 'form_submission', array( 'n1' ), $form, $entry, array() );
+check( count( GFNG_Ledger::$rows ) === $before + 1 && end( GFNG_Ledger::$rows )['status'] === 'sent', 'async send produces one successful row' );
+check( count( $events ) === 2, 'async success not retried' );
+
+$entry['id'] = 107;
+GFNG_Capture::snapshot_expected( $entry, $form );
+GFNG_Capture::observe_async( true, 'form_submission', array( 'n1' ), $form, $entry, array() );
+GFNG_Capture::after_async( 'form_submission', array( 'n1' ), $form, $entry, array() );
+check( end( $events ) === 'gfng_notification_unconfirmed', 'unconfirmed background outcome alerts without triggering retry' );
+
+$entry['id'] = 108;
+GFNG_Capture::snapshot_expected( $entry, $form );
+GFNG_Capture::observe_async( true, 'form_submission', array( 'n1' ), $form, $entry, array() );
+$transients['gfng_expected_108']['n1']['_gfng_async_deadline'] = time() - 1;
+GFNG_Capture::reconcile( 108, 1 );
+check( end( $events ) === 'gfng_notification_unconfirmed', 'overdue background queue alerts without retry' );
+
+// Conditional and disabled forms should never produce a synthetic failure.
+$entry['id'] = 109;
+$conditional = $notification + array( 'conditionalLogic' => array( 'matches' => false ) );
+$conditional_form = array( 'id' => 1, 'notifications' => array( $conditional ) );
+$before = count( $events );
+GFNG_Capture::snapshot_expected( $entry, $conditional_form );
+GFNG_Capture::reconcile( 109, 1 );
+check( end( GFNG_Ledger::$rows )['status'] === 'skipped' && count( $events ) === $before, 'conditional skip not retried' );
+
+$entry['id'] = 110;
+$GLOBALS['test_addon'] = new class {
+    public function get_form_settings( $form ) { return array( 'gfng_enabled' => '0' ); }
+};
+$before = count( GFNG_Ledger::$rows );
+GFNG_Capture::snapshot_expected( $entry, $form );
+simulate_send( $notification, $entry, true );
+GFNG_Capture::reconcile( 110, 1 );
+check( count( GFNG_Ledger::$rows ) === $before, 'unmonitored form does not create ledger rows' );
+unset( $GLOBALS['test_addon'] );
 
 echo "Notification lifecycle regression checks passed\n";

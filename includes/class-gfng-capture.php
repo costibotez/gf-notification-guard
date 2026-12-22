@@ -43,6 +43,9 @@ class GFNG_Capture {
 	/** @var array|null Result capture for an explicit resend, without a second ledger row. */
 	private static $retry = null;
 
+	const EXPECTED_TTL = 86400; // Retain pending entries through delayed background processing.
+	const ASYNC_GRACE = 1800; // Alert after 30 minutes without an observed outcome.
+
 	/**
 	 * Register lifecycle hooks.
 	 *
@@ -55,6 +58,8 @@ class GFNG_Capture {
 		add_action( 'gform_send_email_failed', array( __CLASS__, 'capture_gf_error' ), 10, 3 );
 		add_action( 'gform_after_email', array( __CLASS__, 'record_result' ), 10, 12 );
 		add_action( 'gfng_reconcile', array( __CLASS__, 'reconcile' ), 10, 2 );
+		add_filter( 'gform_is_asynchronous_notifications_enabled', array( __CLASS__, 'observe_async' ), PHP_INT_MAX, 6 );
+		add_action( 'gform_post_process_async_notifications', array( __CLASS__, 'after_async' ), 10, 5 );
 	}
 
 	/**
@@ -121,7 +126,7 @@ class GFNG_Capture {
 		}
 
 		if ( ! empty( $expected ) ) {
-			set_transient( self::transient_key( $entry_id ), $expected, 15 * MINUTE_IN_SECONDS );
+			set_transient( self::transient_key( $entry_id ), $expected, self::EXPECTED_TTL );
 
 			if ( ! wp_next_scheduled( 'gfng_reconcile', array( $entry_id, $form_id ) ) ) {
 				wp_schedule_single_event( time() + ( 2 * MINUTE_IN_SECONDS ), 'gfng_reconcile', array( $entry_id, $form_id ) );
@@ -141,7 +146,24 @@ class GFNG_Capture {
 	 * @return array The unmodified email array.
 	 */
 	public static function mark_attempted( $email, $message_format, $notification, $entry ) {
-		if ( ! is_array( $email ) || ! is_array( $entry ) || ! is_array( $notification ) || empty( $entry['id'] ) || empty( $notification['id'] ) || ! empty( $email['abort_email'] ) ) {
+		if ( ! is_array( $email ) || ! is_array( $entry ) || ! is_array( $notification ) || empty( $entry['id'] ) || empty( $notification['id'] ) ) {
+			return $email;
+		}
+
+		// A deliberate abort is not a lost notification and must not trigger
+		// reconciliation or an independent retry.
+		if ( ! empty( $email['abort_email'] ) ) {
+			$reason = __( 'The notification was explicitly suppressed before sending.', 'gf-notification-guard' );
+			if ( null !== self::$retry && self::$retry['entry_id'] === (int) $entry['id']
+				&& self::$retry['notification_id'] === (string) $notification['id'] ) {
+				self::$retry['success'] = false;
+				self::$retry['reason'] = $reason;
+				return $email;
+			}
+			$form = GFAPI::get_form( (int) rgar( $entry, 'form_id' ) );
+			if ( is_array( $form ) && self::form_is_monitored( $form ) ) {
+				self::write_attempt( $entry, $notification, GFNG_Ledger::STATUS_SKIPPED, $reason );
+			}
 			return $email;
 		}
 
@@ -276,32 +298,81 @@ class GFNG_Capture {
 	 * @param int $form_id  Form ID.
 	 * @return void
 	 */
-	public static function reconcile( $entry_id, $form_id ) {
-		$expected = get_transient( self::transient_key( $entry_id ) );
+	public static function reconcile( $entry_id, $form_id, array $processed_async = array() ) {
+		$key = self::transient_key( $entry_id );
+		$expected = get_transient( $key );
 
 		if ( empty( $expected ) || ! is_array( $expected ) ) {
 			return;
 		}
 
-		foreach ( $expected as $base ) {
+		$next_check = null;
+		foreach ( $expected as $note_id => $base ) {
+			$deadline = isset( $base['_gfng_async_deadline'] ) ? (int) $base['_gfng_async_deadline'] : 0;
+			if ( ! empty( $processed_async ) && ! in_array( (string) $note_id, $processed_async, true ) ) {
+				continue;
+			}
+			if ( $deadline && ! in_array( (string) $note_id, $processed_async, true ) && time() < $deadline ) {
+				$next_check = null === $next_check ? $deadline : min( $next_check, $deadline );
+				continue;
+			}
+
+			$uncertain = $deadline || ! empty( $processed_async );
+			unset( $base['_gfng_async_deadline'] );
+			unset( $expected[ $note_id ] );
 			$row_id = GFNG_Ledger::insert(
 				$base + array(
 					'status' => GFNG_Ledger::STATUS_FAILED,
-					'reason' => __( 'A notification was expected for this entry but no send was ever attempted — a likely merge-tag or PHP error swallowed it.', 'gf-notification-guard' ),
+					'reason' => $uncertain
+						? __( 'Background notification outcome could not be verified. Review the queue before resending to avoid duplicate messages.', 'gf-notification-guard' )
+						: __( 'A notification was expected for this entry but no send was ever attempted.', 'gf-notification-guard' ),
 				)
 			);
-
-			/**
-			 * Fires when a silent (never-attempted) failure is detected so
-			 * alerts and retries can act on it.
-			 *
-			 * @param int   $row_id The new ledger row ID.
-			 * @param array $base   Snapshot data for the notification.
-			 */
-			do_action( 'gfng_notification_failed', $row_id, $base );
+			if ( $row_id ) {
+				// An unconfirmed background notification might still send.
+				// Alert, but never automatically repeat an ambiguous send.
+				do_action( $uncertain ? 'gfng_notification_unconfirmed' : 'gfng_notification_failed', $row_id, $base );
+			}
 		}
 
-		delete_transient( self::transient_key( $entry_id ) );
+		if ( empty( $expected ) ) {
+			delete_transient( $key );
+		} else {
+			set_transient( $key, $expected, self::EXPECTED_TTL );
+			if ( null !== $next_check && ! wp_next_scheduled( 'gfng_reconcile', array( $entry_id, $form_id ) ) ) {
+				wp_schedule_single_event( $next_check, 'gfng_reconcile', array( $entry_id, $form_id ) );
+			}
+		}
+	}
+
+	/**
+	 * Observe (without changing) Gravity Forms' decision to queue notifications.
+	 */
+	public static function observe_async( $enabled, $event, $notification_ids, $form, $entry, $data ) {
+		if ( ! $enabled || 'form_submission' !== $event || ! is_array( $entry ) || empty( $entry['id'] ) || ! is_array( $notification_ids ) ) {
+			return $enabled;
+		}
+		$key = self::transient_key( $entry['id'] );
+		$expected = get_transient( $key );
+		if ( ! is_array( $expected ) ) {
+			return $enabled;
+		}
+		foreach ( $notification_ids as $id ) {
+			if ( isset( $expected[ (string) $id ] ) ) {
+				$expected[ (string) $id ]['_gfng_async_deadline'] = time() + self::ASYNC_GRACE;
+			}
+		}
+		set_transient( $key, $expected, self::EXPECTED_TTL );
+		return $enabled;
+	}
+
+	/**
+	 * Reconcile queued notifications only after the background worker finishes.
+	 */
+	public static function after_async( $event, $notification_ids, $form, $entry, $data ) {
+		if ( 'form_submission' === $event && is_array( $entry ) && ! empty( $entry['id'] ) && is_array( $notification_ids ) && ! empty( $notification_ids ) ) {
+			self::reconcile( (int) $entry['id'], (int) rgar( $form, 'id' ), array_map( 'strval', $notification_ids ) );
+		}
 	}
 
 	/**
@@ -328,7 +399,7 @@ class GFNG_Capture {
 				$recipient = $expected[ $note_id ]['recipient'];
 			}
 			unset( $expected[ $note_id ] );
-			set_transient( self::transient_key( $entry_id ), $expected, 15 * MINUTE_IN_SECONDS );
+			set_transient( self::transient_key( $entry_id ), $expected, self::EXPECTED_TTL );
 		}
 
 		$row_id = GFNG_Ledger::insert(
@@ -340,7 +411,7 @@ class GFNG_Capture {
 				'recipient'         => $recipient,
 				'status'            => $status,
 				'reason'            => $reason,
-				'attempts'          => ( GFNG_Ledger::STATUS_SENT === $status ) ? 0 : 1,
+				'attempts'          => ( GFNG_Ledger::STATUS_FAILED === $status ) ? 1 : 0,
 			)
 		);
 

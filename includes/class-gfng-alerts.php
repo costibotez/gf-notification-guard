@@ -27,6 +27,7 @@ class GFNG_Alerts {
 	 */
 	public static function init() {
 		add_action( 'gfng_notification_failed', array( __CLASS__, 'on_failure' ), 20, 2 );
+		add_action( 'gfng_notification_unconfirmed', array( __CLASS__, 'on_failure' ), 20, 2 );
 		add_action( 'gfng_alert_flush', array( __CLASS__, 'flush_queue' ), 10, 1 );
 	}
 
@@ -146,7 +147,7 @@ class GFNG_Alerts {
 		$lines   = array();
 		$lines[] = sprintf(
 			/* translators: %s: form title. */
-			__( 'One or more notifications did not reach their recipient for the form "%s".', 'gf-notification-guard' ),
+			__( 'One or more notifications failed or could not be verified for the form "%s".', 'gf-notification-guard' ),
 			$form_title
 		);
 		$lines[] = '';
